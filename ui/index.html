@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>STEREO//SCAN - control center</title>
+<link rel="stylesheet" href="/ui/app.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='12' fill='none' stroke='%233fd0ff' stroke-width='4'/%3E%3Ccircle cx='16' cy='16' r='5' fill='%233fd0ff'/%3E%3C/svg%3E">
+<script type="importmap">
+  { "imports": { "three": "/ui/vendor/three.module.min.js" } }
+</script>
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <div class="logo"><span class="logo-mark"></span>STEREO<em>//</em>SCAN</div>
+    <div class="sub" id="brand-sub">turntable 3D scanner &middot; control center</div>
+  </div>
+  <div class="chips">
+    <div class="chip click" id="chip-cams" title="Click to check the cameras again"><i></i><b>CAMERAS</b><span>--</span></div>
+    <div class="chip click" id="chip-calib" title="Open the calibration manager"><i></i><b>CALIBRATION</b><span>--</span></div>
+    <div class="chip" id="chip-axis"><i></i><b>AXIS</b><span>--</span></div>
+    <div class="chip" id="chip-scene"><i></i><b>SCENE</b><span>--</span></div>
+    <div class="chip" id="chip-engine"><i></i><b>ENGINE</b><span>idle</span></div>
+  </div>
+  <div class="top-right">
+    <div class="running" id="running"></div>
+    <button class="btn danger" id="btn-stop" title="Stop the running step and the live engine">STOP</button>
+    <div class="clock" id="clock">--:--:--</div>
+  </div>
+</header>
+
+<main class="layout">
+  <!-- ============================== LEFT ============================== -->
+  <aside class="panel left">
+    <section class="block">
+      <h2><span class="idx">01</span>SETUP <small>once per rig</small></h2>
+      <div class="form-row calrow">
+        <label>Active calibration <small>(capture / solve / check work on it)</small></label>
+        <div class="inline"><select id="cal-select"></select>
+          <button class="btn" id="btn-cal-new" title="Create a new calibration (its own pictures and result)">NEW</button>
+          <button class="btn accent" id="btn-cal-manage" title="Pictures, results and actions of every calibration">MANAGE</button></div>
+      </div>
+      <div class="offline-note" id="offline-note">No cameras connected - camera steps open the saved pictures instead.</div>
+      <div class="steps" id="steps"></div>
+    </section>
+
+    <section class="block">
+      <h2><span class="idx">02</span>SCAN</h2>
+      <div class="form-row">
+        <label>Object name</label>
+        <input id="scan-name" value="object" spellcheck="false">
+      </div>
+      <div class="form-row two">
+        <div><label>Views / rev</label><input id="scan-views" type="number" min="8" max="400"></div>
+        <div><label>Live 3D</label>
+          <label class="switch"><input type="checkbox" id="scan-live" checked><span></span></label></div>
+      </div>
+      <button class="btn primary big" id="btn-scan"><span class="dot"></span>START SCAN</button>
+      <p class="note" id="scan-note">Empty the plate when asked (background), then place the object.</p>
+    </section>
+
+    <section class="block grow">
+      <h2><span class="idx">03</span>SCANS <small id="scan-count"></small></h2>
+      <div class="scans" id="scans"></div>
+      <div class="scan-opts">
+        <div><label>Program version</label><select id="ver-select" title="Any delivered version can reconstruct any scan"></select></div>
+        <div><label>Calibration for this scan</label><select id="scan-cal" title="Remembered per scan"></select></div>
+      </div>
+      <div class="scan-actions">
+        <button class="btn primary" id="btn-recon" title="New reconstruction with the chosen version + calibration (never overwrites)">RECONSTRUCT</button>
+        <button class="btn" id="btn-replay" title="Replay the selected scan through the real-time engine (current version), both camera pictures shown">REPLAY LIVE</button>
+        <button class="btn accent" id="btn-auto" title="Analyse the selected scan and propose the best settings">AUTO-SETUP</button>
+        <button class="btn" id="btn-tune" title="Sliders for outline / stereo settings">TUNE</button>
+      </div>
+      <h3 class="runs-h">RESULTS OF THIS SCAN <small id="run-count"></small>
+        <button class="btn mini" id="btn-compare" title="Tick two results, then compare them side by side">COMPARE</button></h3>
+      <div class="runs" id="runs"><div class="muted">select a scan</div></div>
+    </section>
+  </aside>
+
+  <!-- ============================== CENTER ============================== -->
+  <section class="center">
+    <div class="viewport" id="viewport">
+      <canvas id="gl"></canvas>
+      <div class="corner tl"></div><div class="corner tr"></div><div class="corner bl"></div><div class="corner br"></div>
+      <div class="hud-top">
+        <div class="mode"><span id="vp-mode">STANDBY</span><em id="vp-session"></em></div>
+        <div class="toolbar">
+          <button data-mat="color" class="on">COLOR</button>
+          <button data-mat="solid">SOLID</button>
+          <button data-mat="wire">WIRE</button>
+          <button data-mat="xray">X-RAY</button>
+          <span class="sep"></span>
+          <button id="tb-box">BOX</button>
+          <button id="tb-vol" class="on" title="Working volume: where objects can be reconstructed with the current min/max settings">VOLUME</button>
+          <button id="tb-spin">SPIN</button>
+          <button id="tb-fit">FIT</button>
+          <span class="sep"></span>
+          <button id="tb-measure" title="Click two points on the model to measure the distance">MEASURE</button>
+          <div class="dropdown">
+            <button id="tb-export" title="Export the selected scan's model">EXPORT &#9662;</button>
+            <div class="menu" id="export-menu">
+              <div class="mh">WITH COLOURS</div>
+              <a data-fmt="glb">GLB <small>photo texture &middot; Windows 3D Viewer, Blender, web</small></a>
+              <a data-fmt="obj">OBJ <small>zip: obj + mtl + texture</small></a>
+              <a data-fmt="3mf">3MF <small>colours &middot; colour 3D printing, slicers</small></a>
+              <a data-fmt="ply">PLY <small>vertex colours &middot; MeshLab</small></a>
+              <div class="mh">CAD</div>
+              <a data-fmt="step" data-detail="standard">STEP <small>coloured solid &middot; 50k faces</small></a>
+              <a data-fmt="step" data-detail="detailed">STEP detailed <small>150k faces &middot; slower import</small></a>
+              <a data-fmt="step" data-detail="fast">STEP light <small>20k faces &middot; fast</small></a>
+              <a data-fmt="stl">STL <small>geometry (STL has no colour standard)</small></a>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="inset" id="inset">
+        <div class="pv"><img id="inset-l" alt=""><span>LEFT CAMERA</span></div>
+        <div class="pv"><img id="inset-r" alt=""><span>RIGHT CAMERA</span></div>
+        <em id="inset-v"></em>
+      </div>
+      <div class="cmp-panel" id="cmp-panel">
+        <div class="cmp-head"><span>COMPARISON</span><button class="link" id="cmp-close">close</button></div>
+        <div id="cmp-body"></div>
+      </div>
+      <div class="cmp-label a" id="cmp-a"></div><div class="cmp-label b" id="cmp-b"></div>
+      <div class="telemetry" id="telemetry">
+        <div><b>VIEWS</b><span id="t-views">--</span></div>
+        <div><b>COVERAGE</b><span id="t-cov">--</span></div>
+        <div><b>VOXELS</b><span id="t-vox">--</span></div>
+        <div><b>PROCESS</b><span id="t-ms">--</span></div>
+        <div><b>MODEL</b><span id="t-size">--</span></div>
+        <div><b>TRIANGLES</b><span id="t-tris">--</span></div>
+        <div><b>AXIS</b><span id="t-axis">--</span></div>
+        <div><b>FRAMES</b><span id="t-frames">--</span></div>
+      </div>
+      <div class="measure-panel" id="measure-panel">
+        <div class="mp-head"><span>MEASUREMENTS</span><button class="link" id="mp-clear">clear</button></div>
+        <div id="mp-list"><div class="mp-hint">click two points on the model</div></div>
+      </div>
+      <div id="labels"></div>
+      <div class="calman" id="calman">
+        <div class="cm-head"><span>CALIBRATIONS</span><em id="cm-sub"></em><button class="link" id="cm-close">close</button></div>
+        <div class="cm-body">
+          <div class="cm-list" id="cm-list"></div>
+          <div class="cm-main">
+            <div class="cm-tabs">
+              <button class="on" data-cm="pairs">PICTURES</button>
+              <button data-cm="rect">RECTIFIED CHECK</button>
+              <button data-cm="check">CAMERA CHECK</button>
+            </div>
+            <div class="cm-page on" id="cm-pairs">
+              <div class="cm-nav"><button class="btn mini" id="cm-prev">&#9664;</button><span id="cm-pair">--</span>
+                <button class="btn mini" id="cm-next">&#9654;</button>
+                <button class="btn mini" id="cm-excl" title="Move this pair out of the calibration (recoverable)">EXCLUDE PAIR</button>
+                <span class="cm-stat" id="cm-stat"></span></div>
+              <img id="cm-img" alt="">
+              <div class="cm-strip" id="cm-strip"></div>
+            </div>
+            <div class="cm-page" id="cm-rect"><img id="cm-rimg" alt="">
+              <p class="cc-tip">The two cameras are not exactly parallel (one looks down more, they are turned ~7&deg;).
+                Rectification turns both pictures so that every point lies on the SAME horizontal line in both -
+                check that features cross the lines at the same height. All reconstruction works on these pictures.</p></div>
+            <div class="cm-page" id="cm-check"><div id="cm-checkbody" class="muted">press RUN CHECK</div></div>
+            <div class="cm-actions">
+              <button class="btn primary" id="cm-solve" title="Solve this calibration from its pictures">SOLVE</button>
+              <button class="btn" id="cm-capture" title="Capture new pictures (cameras needed)">CAPTURE PICTURES</button>
+              <button class="btn" id="cm-runcheck" title="Sharpness, brightness and blur of both cameras from saved pictures">RUN CHECK</button>
+              <button class="btn" id="cm-rename">RENAME</button>
+              <button class="btn" id="cm-dup">DUPLICATE</button>
+              <button class="btn danger" id="cm-remove" title="Moves it to calibrations/_trash (recoverable)">REMOVE</button>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="calcap" id="calcap">
+        <div class="cc-head"><span>CALIBRATION CAPTURE</span><em id="cc-pairs">--</em></div>
+        <img id="cc-img" alt="camera preview">
+        <div class="cc-status" id="cc-status">starting cameras ...</div>
+        <div class="cc-msg" id="cc-msg"></div>
+        <div class="cc-bar"><div id="cc-cov"></div></div>
+        <div class="cc-actions">
+          <button class="btn primary" id="cc-capture" title="Save a pair now (Space)">CAPTURE <kbd>Space</kbd></button>
+          <button class="btn" id="cc-auto" title="Save automatically whenever the board rests still in a new place (A)">AUTO <kbd>A</kbd></button>
+          <button class="btn" id="cc-new" title="Archive the old images and start a new set (N)">NEW SET <kbd>N</kbd></button>
+          <button class="btn accent" id="cc-done" title="Finish capturing (Q)">FINISH <kbd>Q</kbd></button>
+        </div>
+        <p class="cc-tip">Rest the board on something for every pose - the webcams are not synchronised.
+          Cover the corners and edges of both pictures, near and far, tilted up to ~40&deg;.</p>
+      </div>
+      <div class="progress"><div id="prog"></div></div>
+      <div class="empty" id="vp-empty">
+        <div class="ring"></div>
+        <p>NO MODEL LOADED</p>
+        <small>select a scan and press RECONSTRUCT or REPLAY LIVE &middot; or start a new scan</small>
+      </div>
+    </div>
+    <div class="console">
+      <div class="console-head"><span>CONSOLE</span><button class="link" id="btn-clear">clear</button></div>
+      <pre id="log"></pre>
+    </div>
+  </section>
+
+  <!-- ============================== RIGHT ============================== -->
+  <aside class="panel right">
+    <nav class="tabs">
+      <button class="tab on" data-tab="params">PARAMETERS</button>
+      <button class="tab" data-tab="auto">AUTO-SETUP</button>
+      <button class="tab" data-tab="info">SYSTEM</button>
+    </nav>
+    <div class="tabpage on" id="tab-params">
+      <div id="advice"></div>
+      <div id="params"></div>
+      <div class="sticky-actions"><button class="btn primary" id="btn-save">SAVE PARAMETERS</button></div>
+    </div>
+    <div class="tabpage" id="tab-auto">
+      <div class="auto-head">
+        <p>Analyses the selected scan with multi-view geometry and proposes the best settings,
+           each with a confidence and the reason. Nothing changes until you apply.</p>
+        <button class="btn accent" id="btn-auto2">ANALYSE SELECTED SCAN</button>
+      </div>
+      <div id="auto-body" class="auto-body"><div class="muted">No analysis yet.</div></div>
+    </div>
+    <div class="tabpage" id="tab-info"><div id="info"></div></div>
+  </aside>
+</main>
+<div class="toast" id="toast"></div>
+<script type="module" src="/ui/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,300 @@
+# =============================================================================
+#  Stereo turntable scanner - central configuration
+#  Every script reads this file. Units: millimetres, seconds, degrees, pixels.
+#  Only the two CAMERAS are calibrated. The turntable just rotates; its axis is
+#  estimated automatically from each scan by reconstruct.py.
+#  3D results are expressed in the rectified LEFT camera frame of the first view
+#  (X right, Y down, Z forward).
+# =============================================================================
+
+config_version: 8             # settings format (older files are upgraded in memory)
+
+paths:                      # relative paths are resolved from this file's folder
+  calibrations_dir: data/calibrations     # one folder per calibration; the ACTIVE one is chosen in the
+                                          # app (calibration selector) or with --calib NAME
+  scans_dir:    data/scans                # shared by every program version
+  output_dir:   data/output               # data/output/<scan>/<date-time>_<version>_<calibration>/
+
+# -----------------------------------------------------------------------------
+cameras:
+  left_index: 2
+  right_index: 1
+  swap_lr: false            # set true if index 0 turns out to be the RIGHT camera
+  backend: auto             # auto | dshow | msmf | v4l2 | avfoundation | any
+  width: 640
+  height: 480
+  fps: 30
+  fourcc: MJPG              # MJPG lets USB2 webcams deliver full-res at 30 fps
+  buffer_size: 1            # keep the driver queue short -> no stale frames
+  # Exposure: lock it. Pick an exposure that is a whole multiple of the projector
+  # refresh period (60 Hz -> 16.7 ms, 33.3 ms ...). This removes most projector flicker.
+  auto_exposure: false
+  exposure: -5              # DSHOW: log2(seconds) (-5 ~ 31 ms). V4L2: units of 100 us (333 = 33.3 ms)
+  gain: null                # null = leave driver default
+  auto_focus: false
+  focus: null               # null = leave as is; set a fixed value once you find a sharp one
+  auto_white_balance: false
+  white_balance: 4500       # Kelvin, used only when auto_white_balance is false
+  warmup_frames: 30         # frames discarded right after opening (sensor settles)
+
+# -----------------------------------------------------------------------------
+chessboard:
+  inner_corners: [10, 7]    # (columns, rows) of INNER corners. Use one odd + one even.
+  square_size_mm: 23.0      # measure the PRINTED square with a caliper!
+  use_sb_detector: true     # findChessboardCornersSB (more accurate, sub-pixel built in)
+
+# -----------------------------------------------------------------------------
+calibration:
+  min_pairs: 15             # refuse to solve with fewer good pairs
+  target_pairs: 30          # capture helper stops suggesting after this many
+  auto_capture_interval_s: 1.5
+  auto_capture_min_motion: 0.08   # fraction of image diagonal the board must move
+  still_max_motion_px: 0.6  # board counts as "still" when its corners move less than this (median,
+                            # sub-pixel, both cameras) between frames ...
+  still_time_s: 0.5         # ... for this long (unsynchronised webcams need a still board!)
+  burst_max_motion_px: 1.0  # a saved shot is refused when the board moved more than this during it
+                            # (twice this for SPACE / Capture)
+  min_board_sharpness: 40   # below this the camera is reported as blurry (refocus it)
+  deblur_soft_camera_corners: true # find the softer camera's corners on a deblurred picture
+  deblur_min_square_px: 22  # ... only for boards this close (squares at least this big)
+  rational_model: false     # true = 8-coef distortion (wide-angle lenses)
+  fix_k3: true              # usually better for normal webcam lenses
+  outlier_sigma: 2.5        # drop views whose error > mean + k*std (iterated)
+  max_view_error_px: 1.0    # ...or whose error exceeds this absolute limit
+  min_drop_error_px: 0.25   # views better than this are never dropped
+  refine_intrinsics_in_stereo: true   # 2nd stereoCalibrate pass with intrinsics free
+  rectification: full       # full   = no pixel of either camera is lost (recommended)
+                            # opencv = classic stereoRectify (can crop the image edges)
+  rectify_alpha: 0          # only used by 'opencv' rectification
+  rectify_zero_disparity: false  # false = best for close objects / converged cameras
+  nominal_baseline_mm: 200  # sanity check only
+
+# -----------------------------------------------------------------------------
+projector:                  # the projector is used as a second monitor
+  control: window           # window = scripts switch pattern <-> white automatically
+                            # none   = projector shows whatever you put on it (no white shots)
+  pattern_image: pattern.png  # make it with: python tools/make_pattern.py --out pattern.png
+  screen_x: 1920            # desktop position of the projector screen (main monitor width
+  screen_y: 0               #   if the projector is "extended" to the right of it)
+  width: 1920               # projector native resolution
+  height: 1080
+  white_level: 255          # lower (e.g. 200) if the white shots are saturated
+  switch_delay_s: 0.3       # wait after switching image (projector + camera latency)
+
+# -----------------------------------------------------------------------------
+turntable:
+  port: auto                # auto | COM3 | /dev/ttyACM0 | /dev/ttyUSB0
+  baud: 115200
+  motor_full_steps_per_rev: 200   # NEMA17 = 1.8 deg/step
+  microsteps: 32            # must match the TB6600 DIP switches
+  gear_ratio: 1.0           # plate revolutions = motor revolutions / gear_ratio
+  max_speed_sps: 6400       # micro-steps per second
+  accel_sps2: 3200          # micro-steps per second^2 (smooth start/stop = less wobble)
+  settle_time_s: 0.8        # wait after every move before capturing (vibrations)
+  move_timeout_s: 60
+  disable_when_idle: false  # true = less heat, but the plate can drift by hand
+
+# -----------------------------------------------------------------------------
+scan:
+  views_per_rev: 36         # 360/36 = 10 deg per step
+  frames_per_view: 15       # burst size per view (for temporal filtering)
+  capture_duration_s: 1.0   # spread the burst over this time (covers flicker phases)
+  flush_frames: 4           # frames thrown away after the motor stops (buffered/blurred)
+  fusion: median            # median | mean | trimmed_mean | max   (see README)
+  trimmed_fraction: 0.2     # for trimmed_mean: drop this fraction at each end
+  lighting: white           # white   = projector is just a stable light (depth from the
+                            #           object's own texture + silhouettes)  <- default
+                            # pattern = projector pattern on during capture
+  capture_background: true  # REQUIRED for silhouettes: scan the EMPTY plate first
+  background_mode: per_view # per_view = empty plate at EVERY angle (removes the rotating
+                            #   plate/screws/hub perfectly; scan takes ~1.5x longer)
+                            # single   = one empty-plate image (faster, plate may leak in)
+  capture_white: true       # (lighting = pattern only) extra white shot for colour
+  white_frames: 3
+  raw_frames: 0             # also keep this many single frames of every burst (evenly spaced) for
+                            # reconstruction.multiframe. 0 = off (default: every frame is already
+                            # used - the fused median image IS the multi-frame result)
+  wait_still: true          # after each turn, wait until the picture stops changing before shooting
+  still_threshold: 1.5      # grey levels of frame-to-frame change counted as 'still'
+  still_max_s: 2.0          # never wait longer than this
+  reject_bad_frames: true   # drop frames of a burst that do not match the others (vibration, a hand,
+                            # flicker, exposure jump) before fusing
+  raw_format: jpg           # jpg (quality 95, 10x smaller) | png (lossless)
+  save_raw_frames: false    # legacy flag: true = keep ALL burst frames (if raw_frames is unset)
+  image_format: png         # png (lossless) recommended
+  preview: true             # live camera window before AND during the scan (stays live while
+                            # the turntable moves; shows view, angle, progress, working volume)
+  clip_warning_pct: 2.0     # warn if more than this % of pixels are saturated
+
+# -----------------------------------------------------------------------------
+scene:                      # set interactively with: python tools/setup_scene.py
+  plate_center_px: [360, 450]  # [x, y] centre of the plate's TOP surface in the RAW left image.
+                            # Everything below the plate surface is removed from the model.
+  base_offset_mm: 1.0       # also remove this much above the plate surface
+
+# -----------------------------------------------------------------------------
+reconstruction:
+  depth_range_mm: [400, 700]   # nearest / farthest distance of the OBJECT from the cameras.
+  preprocess:
+    clahe: true             # local contrast boost, identical on L/R (matching only, not colour)
+    clahe_clip: 2.0
+    clahe_tile: 8
+    gaussian_sigma: 0.0     # 0.5-1.0 if images are grainy
+  sgbm:
+    mode: SGBM_3WAY         # SGBM | SGBM_3WAY | HH | HH4  (HH is best quality; fine at 640x480)
+    block_size: 5           # odd, 3-11. Bigger = smoother & fewer holes, less fine detail
+    p1_factor: 8            # P1 = p1_factor * block_size^2   (small depth changes)
+    p2_factor: 32           # P2 = p2_factor * block_size^2   (big jumps). Bigger = smoother
+    uniqueness_ratio: 10    # 5-15. Higher = fewer wrong matches but more holes
+    speckle_window: 100     # remove disparity blobs smaller than this (pixels)
+    speckle_range: 2
+    pre_filter_cap: 31
+  lr_check:
+    enabled: true           # keep a pixel only if left->right and right->left agree
+    max_diff_px: 1.0
+  disparity_filter:         # removes the typical stereo noise
+    median_ksize: 3         # 0 = off, 3 or 5
+    edge_radius_px: 1       # flying-pixel filter: neighbourhood radius ...
+    edge_jump_px: 2.0       # ... and max disparity jump inside it
+    erode_px: 1             # shave the unreliable border of every valid region
+    min_blob_px: 60         # drop isolated islands smaller than this
+  camera_matching:          # make the softer camera look like the sharper one (scanner/enhance.py)
+    enabled: true           # blur of each camera is measured on the calibration chessboards (ISO 12233
+                            # slanted edge; from the scan itself when the calibration has no pictures)
+    strength: 1.0           # 1 = remove all of the EXTRA blur of the softer camera (Wiener deblur)
+    nsr: 0.01               # Wiener noise-to-signal ratio: higher = smoother, lower = sharper but noisier
+    max_gain: 4.0           # never amplify any detail more than this
+    min_extra_sigma_px: 0.35 # cameras closer than this in sharpness are left alone
+    colour: true            # white-balance both cameras on the backdrop (same colours, no texture seams)
+    blur_from_scan: false   # without calibration pictures: estimate the blur from the scan (less reliable)
+  silhouette:               # object outline = difference to the empty-plate background
+    threshold: 18           # colour difference that counts as "object". Lower if parts of the
+                            # object are missing, higher if background noise is included
+    luma_weight: 1.0        # weight of brightness vs colour difference
+    exposure_compensation: true # undo camera auto-exposure / white balance / room-light changes between the
+                            # empty-plate pass and the object pass (used only when it makes more of the
+                            # picture match the background - a steady capture stays untouched)
+    lighting_field_margin: 0.05 # an uneven light change (one side of the room) is corrected only when that
+                            # fits clearly better (+5% of the picture) than a plain exposure change
+    shadow_suppression: true    # the object's shadow on the table/plate is NOT object
+    shadow_min_ratio: 0.3   # a shadow keeps at least 30% of the brightness ...
+    shadow_min_ncc: 0.8     # ... and the background texture (correlation) ...
+    shadow_max_chroma: 10   # ... or, on plain surfaces, the background colour
+    texture_window: 7       # window (px) for the texture comparison
+    texture_min_var: 20     # background counts as "textured" above this local variance
+    open_px: 3              # remove speckles
+    close_px: 9             # close small gaps in the outline
+    min_area_px: 300        # ignore blobs smaller than this
+    keep_fraction: 0.2      # keep blobs >= 20% of the biggest (object parts), drop the rest
+    roi: null               # [x0, y0, x1, y1] box in the RAW left image; everything outside is
+                            # ignored (people walking behind!). Set it with tools/setup_scene.py
+    stereo_erode_px: 2      # stereo is only trusted this far inside the outline
+  axis:                     # automatic turntable axis (no calibration step)
+    mode: auto              # auto   = reuse auto_axis.json if it still fits (checked every scan),
+                            #          otherwise estimate from the scan   <- fast + safe
+                            # cached = always reuse   |   estimate = always estimate
+    cache_min_coherence: 0.85   # silhouette agreement needed to trust the cached axis
+    two_pass: true          # re-estimate with the stereo range narrowed to the object (more accurate)
+    features: 3000          # SIFT features per view
+    pair_gaps: [1, 2, 3]    # match views 1, 2 and 3 steps apart (10/20/30 deg with 36 views)
+    ratio: 0.75             # feature-match ratio test
+    ransac_mm: 2.5          # 3D inlier distance (depth noise at 510 mm is ~1-2 mm)
+    min_inliers: 10
+    max_slide_mm: 4.0
+    global_refine: true     # final least-squares fit with the exact motor angles
+    bundle_adjust: true     # then solve the TRUE angle of every view from all feature matches
+                            # (pixel reprojection error; the motor angle is only a prior)
+    angle_prior_deg: 2.0    # how much the motor angle is trusted (bigger = trust images more)
+    self_calibrate: false   # tune a small right-camera correction so both cameras agree on the
+                            # outlines. Off: on real scans the correction can make flat faces lumpy;
+                            # recalibrate instead when the cameras moved. (true = try, kept if credible)
+    self_calibrate_views: 12
+    keypoint_stereo: true    # 3D features also from left-right keypoint matches (more features on plain objects)
+    plate_circle: true       # also fit the plate's rim (circle) in the empty-plate pictures; kept only if
+                             # it agrees better with the outlines. plate_fit.jpg shows the detected rim
+    silhouette_refine: false # optional fine-tuning by silhouettes. Off: tests showed the feature-based
+                             # axis is more accurate (silhouettes constrain position, not tilt)
+    silhouette_sigma_px: 2.0
+    refine_voxel_mm: 2.5
+    refine_step_deg: 3.0
+    refine_step_mm: 2.0
+    refine_max_iter: 160
+    refine_max_tilt_deg: 12.0   # safety net: larger changes are rejected (feature axis kept)
+    refine_max_shift_mm: 12.0
+  hull:                     # visual hull (silhouette carving)
+    voxel_mm: 1.0           # final resolution (~1 pixel at 510 mm with 640x480)
+    coarse_voxel_mm: 4.0    # first pass that finds the object
+    search_radius_mm: 150   # first pass searches this radius around the axis ...
+    search_half_height_mm: 250  # ... and this far up/down along it
+    use_right_camera: true  # carve with both cameras (2x the silhouettes)
+    silhouette_tolerance_px: 1  # grow silhouettes a little so thin parts are not carved away
+    carving: strict         # strict = a voxel clearly outside ANY silhouette is removed (sharp
+                            #          boxes, no bulging faces)  <- default
+                            # legacy = v4 rule (max_misses cameras may disagree by any amount)
+    soft_px: 1.5            # disagreements up to this many pixels count as silhouette noise ...
+    hard_px: 3.0            # ... beyond this a single camera removes the voxel
+    surface_px: 1.0         # the SURFACE is placed this many px outside the outline ...
+    surface_misses: 1       # ... of the 2nd most restrictive camera (less = tighter model;
+                            # the carving tolerances above only decide which voxels survive)
+    max_misses: 2           # cameras allowed to disagree softly (soft_px .. hard_px)
+    keep_holes: true        # keep real see-through openings (handles, slots, gaps) - an opening is cut
+                            # only where several views look through the same place
+    hole_min_votes: 3       # ... at least this many views (both cameras of a view must agree)
+    hole_min_fraction: 0.1  # ... and this fraction of the views that see that place
+    hole_confirm: 0.5       # an opening in a picture is used when this much of it is confirmed
+    hole_max_fraction: 0.25 # openings removing more of the object than this are not trusted
+    hole_one_sided_votes: 6 # openings seen through from one side only (not from the opposite side)
+    hole_one_sided_fraction: 0.15 # need this many views / this share (prints on a box stay closed)
+    min_seen_fraction: 0.5  # voxel must be visible in at least half the cameras
+    smooth_sigma_vox: 1.0   # smoothing before surface extraction (removes voxel steps)
+  refine:                   # FLAT-FACE CORRECTION: stereo pulls the hull onto the real surface
+    mode: auto              # auto = only where the outlines cannot fix the surface (flat faces,
+                            #        hollows: few cameras graze it); curved parts keep the exact hull
+                            # full = everywhere (best for well-textured boxes, sharp cameras)
+                            # off  = pure visual hull
+    gate_support: [2, 5]    # auto: <= 2 grazing cameras -> stereo decides, >= 5 -> hull kept
+    rim_eps_px: 1.0
+    iterations: 3           # repeated so tilted ridge normals converge
+    max_mad_mm: 1.0         # stereo points must agree this well per vertex (robust)
+    hull_band_mm: 3.0       # stereo points further outside the hull are discarded
+    cloud_voxel_mm: 0.75
+    radius_mm: 3.0          # neighbourhood used per surface vertex
+    min_points: 12
+    max_inward_mm: 4.0      # how deep a vertex may move into the hull (a flat-face ridge is up to
+                            # (width/2)*tan(5 deg) = 3.5 mm on an 80 mm face with 36 views)
+    max_outward_mm: 1.0     # the hull is an outer bound -> only small outward moves
+    deadband_mm: 0.5        # corrections smaller than this are stereo noise -> ignored
+                            # (keeps round objects round)
+    smooth_mm: 4.0          # the correction is smoothed over this distance (stereo errors follow the
+                            # printed texture and are a few mm wide - they must not be copied)
+    taubin_iters: 10        # final smoothing (keeps volume)
+  live:                     # real-time preview while scanning
+    voxel_mm: 2.0           # live model resolution (final model uses hull.voxel_mm)
+    smooth_sigma_vox: 1.0
+    taubin_iters: 5         # extra smoothing of the live mesh (volume preserving)
+    finalize_when_done: true    # build the full-quality model automatically at the end
+  volume:                   # RECONSTRUCTION LIMITS, measured from the plate top (UI: Bottom/Top/Radius)
+    bottom_mm: 1.0          # ignore everything lower than this above the plate (the plate itself)
+    top_mm: 250             # nothing taller than this is reconstructed (raise it for tall objects)
+    radius_mm: 150          # max distance of the object surface from the turntable axis
+                            # (the camera distance range depth_range_mm also limits the radius)
+  multiframe:               # uses the raw frames kept by scan.raw_frames (off by default)
+    enabled: false          # per-view reliability from the individual frames (slower)
+    silhouettes: fused      # fused = outline from the fused (median) image - the most reliable, every
+                            #         frame of the burst contributes (default)
+                            # vote  = outline per raw frame + majority vote (old; JPEG frames are
+                            #         noisier: sparkles on a glass plate can leak into the model)
+    vote: 0.5               # (vote) a pixel is object if at least this fraction of the frames says so
+    min_agreement: 0.90     # views whose frames agree less (vibration, a hand, flicker) only vote
+                            # softly in the carving
+    stereo: false           # also a depth map per frame + per-pixel median. Tested: same accuracy
+                            # as stereo on the fused image, ~100x slower -> off
+    stereo_max_iqr_mm: 2.0
+  save_debug_images: true   # data/output/<session>/debug/view_XXX.jpg
+
+# -----------------------------------------------------------------------------
+export:
+  texture: true             # bake a photo texture atlas for GLB / OBJ exports (full photo detail)
+  texture_size: 2048        # atlas size in pixels
+  texture_max_faces: 200000 # the textured mesh is simplified to this many triangles (detail comes
+                            # from the texture; fewer triangles = faster, smaller files)

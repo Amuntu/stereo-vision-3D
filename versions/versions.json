@@ -1,0 +1,42 @@
+{
+  "v1": {
+    "title": "first version",
+    "notes": "ICP registration of stereo point clouds; needs the old turntable-axis calibration (turntable_axis.yaml), so it usually fails on newer data"
+  },
+  "v2": {
+    "title": "automatic turntable axis",
+    "notes": "rotating-plate calibration removed; visual hull from silhouettes"
+  },
+  "v3": {
+    "title": "control center",
+    "notes": "first web control center; same reconstruction idea as v2"
+  },
+  "v4": {
+    "title": "real-time engine",
+    "notes": "one engine for live and batch reconstruction, auto-setup"
+  },
+  "v5": {
+    "title": "faster live view",
+    "notes": "faster real-time model, launcher, smart setup"
+  },
+  "v6": {
+    "title": "multi-image surfaces",
+    "notes": "flat faces corrected with stereo; min/max volume limits"
+  },
+  "v7": {
+    "title": "colours + volume limits",
+    "notes": "colours kept in all exports, top/bottom limits, plate ring, readable errors"
+  },
+  "v8": {
+    "title": "settings migration, plate detection",
+    "notes": "old settings files work; plate found in the background picture; capture quality checks"
+  },
+  "v9": {
+    "title": "silhouette hysteresis",
+    "notes": "weak-contrast parts kept; (its digital-twin fixes are not part of this app any more)"
+  },
+  "v10": {
+    "title": "light compensation, plate rim",
+    "notes": "undoes camera auto-exposure / room light changes; plate rim fit; browser calibration capture"
+  }
+}

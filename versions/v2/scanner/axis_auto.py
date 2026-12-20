@@ -1,0 +1,182 @@
+"""Automatic turntable-axis estimation - no calibration target, no user step.
+
+Idea: the object (and the plate) rotate rigidly about one fixed axis. Between two
+neighbouring views, texture features on the object move by exactly that rotation.
+
+  1. SIFT features in each view, restricted to the object silhouette
+     (the room and the projector light are static -> they are excluded)
+  2. 3D position of every feature from the stereo depth map
+  3. match view i <-> i+1, RANSAC a rigid motion from the 3D-3D matches
+  4. every motion is a rotation about the axis: read the axis out of it (screw axis)
+  5. robust median over all pairs, then a global least-squares fit that uses the
+     EXACT motor angles and all inlier matches at once
+
+The result is cached in data/calibration/auto_axis.json. The turntable does not
+move relative to the cameras, so plain objects with no texture reuse the cache.
+"""
+from __future__ import annotations
+
+import cv2
+import numpy as np
+
+from .geometry import rotation_about_axis, screw_axis
+
+
+def detect_features(gray, mask, Z, matcher, n_features):
+    sift = cv2.SIFT_create(nfeatures=int(n_features))
+    m = cv2.dilate(mask.astype(np.uint8) * 255, np.ones((7, 7), np.uint8))
+    kps, des = sift.detectAndCompute(gray, m)
+    if des is None:
+        return np.zeros((0, 3)), np.zeros((0, 2)), np.zeros((0, 128), np.float32)
+    uv = np.array([k.pt for k in kps], np.float32)
+    # robust depth at each keypoint: median of valid depths in a 5x5 window
+    h, w = Z.shape
+    pts, keep = [], []
+    for k, (u, v) in enumerate(uv):
+        x, y = int(round(u)), int(round(v))
+        win = Z[max(0, y - 2):min(h, y + 3), max(0, x - 2):min(w, x + 3)]
+        win = win[win > 0]
+        if len(win) >= 5 and win.max() - win.min() < 5.0:
+            keep.append(k)
+            pts.append(float(np.median(win)))
+    if not keep:
+        return np.zeros((0, 3)), np.zeros((0, 2)), np.zeros((0, 128), np.float32)
+    keep = np.array(keep)
+    X = matcher.backproject(uv[keep, 0], uv[keep, 1], np.array(pts))
+    return X, uv[keep], des[keep]
+
+
+def _kabsch(A, B):
+    ca, cb = A.mean(0), B.mean(0)
+    H = (A - ca).T @ (B - cb)
+    U, _, Vt = np.linalg.svd(H)
+    D = np.diag([1, 1, np.sign(np.linalg.det(Vt.T @ U.T))])
+    R = Vt.T @ D @ U.T
+    T = np.eye(4)
+    T[:3, :3] = R
+    T[:3, 3] = cb - R @ ca
+    return T
+
+
+def rigid_ransac(A, B, thr, iters=3000, seed=0):
+    rng = np.random.default_rng(seed)
+    best = np.zeros(len(A), bool)
+    for _ in range(iters):
+        idx = rng.choice(len(A), 3, replace=False)
+        T = _kabsch(A[idx], B[idx])
+        err = np.linalg.norm(A @ T[:3, :3].T + T[:3, 3] - B, axis=1)
+        inl = err < thr
+        if inl.sum() > best.sum():
+            best = inl
+    if best.sum() < 3:
+        return None, best
+    return _kabsch(A[best], B[best]), best
+
+
+def match_pair(fa, fb, ratio, min_px_motion):
+    Xa, uva, da = fa
+    Xb, uvb, db = fb
+    if len(da) < 8 or len(db) < 8:
+        return np.zeros((0, 3)), np.zeros((0, 3))
+    bf = cv2.BFMatcher(cv2.NORM_L2)
+    good = []
+    for m in bf.knnMatch(da, db, k=2):
+        if len(m) == 2 and m[0].distance < ratio * m[1].distance:
+            if np.linalg.norm(uva[m[0].queryIdx] - uvb[m[0].trainIdx]) > min_px_motion:
+                good.append((m[0].queryIdx, m[0].trainIdx))
+    if not good:
+        return np.zeros((0, 3)), np.zeros((0, 3))
+    g = np.array(good)
+    return Xa[g[:, 0]], Xb[g[:, 1]]
+
+
+def estimate_axis(views, ac):
+    """views: list of dicts with 'angle' and 'feat' (X, uv, des). Returns (axis|None, pairs)."""
+    n = len(views)
+    rows, pairs, corr = [], [], []
+    # pairs 1, 2, 3 views apart: wider rotations pin down the axis DIRECTION much better
+    todo = [(i, (i + g) % n) for g in ac.pair_gaps for i in range(n) if n > 2 * g]
+    for i, j in todo:
+        step = (views[j]["angle"] - views[i]["angle"]) % 360.0
+        if step > 180.0 or step < 1e-3:
+            continue
+        A, B = match_pair(views[i]["feat"], views[j]["feat"], float(ac.ratio), 0.5)
+        info = {"i": views[i]["index"], "j": views[j]["index"], "commanded": step,
+                "matches": len(A), "inliers": 0, "measured": None, "used": False}
+        if len(A) >= int(ac.min_inliers):
+            T, inl = rigid_ransac(A, B, float(ac.ransac_mm))
+            if T is not None and inl.sum() >= int(ac.min_inliers):
+                u, ang, p, slide = screw_axis(T)
+                info.update(inliers=int(inl.sum()), measured=ang, slide=slide)
+                rows.append([info, u, ang, p, slide, step])
+                corr.append((A[inl], B[inl], step))
+        pairs.append(info)
+    if len(rows) < 3:
+        return None, pairs
+    ref = max(rows, key=lambda r: r[0]["inliers"])[1]
+    good = []
+    for r in rows:
+        info, u, ang, p, slide, step = r
+        if u @ ref < 0:
+            u, ang = -u, -ang
+        ratio = abs(ang) / max(step, 1e-6)
+        if 0.6 < ratio < 1.4 and abs(slide) < float(ac.max_slide_mm):
+            info["used"] = True
+            good.append((u, ang, p, step))
+    if len(good) < 3:
+        return None, pairs
+    U = np.array([g[0] for g in good])
+    u = np.median(U, axis=0)
+    u /= np.linalg.norm(u)
+    P = np.array([g[2] - (g[2] @ u) * u for g in good])
+    p = np.median(P, axis=0)
+    sign = float(np.sign(np.median([g[1] / g[3] for g in good])))
+    axis = {"u": u, "p": p, "sign": sign}
+    if ac.global_refine:
+        axis = _global_refine(axis, [c for c, r in zip(corr, rows) if r[0]["used"]], float(ac.ransac_mm))
+    res = _residuals(axis, [c for c, r in zip(corr, rows) if r[0]["used"]])
+    out = {"u": axis["u"].tolist(), "p": axis["p"].tolist(), "sign": axis["sign"],
+           "pairs_used": len(good), "residual_rms_mm": float(np.sqrt(np.mean(res ** 2))),
+           "angle_err_mean_deg": float(np.mean([abs(abs(g[1]) - g[3]) for g in good]))}
+    return out, pairs
+
+
+def _residuals(axis, corr):
+    out = []
+    for A, B, step in corr:
+        T = rotation_about_axis(axis["u"], axis["p"], axis["sign"] * step)
+        out.append(np.linalg.norm(A @ T[:3, :3].T + T[:3, 3] - B, axis=1))
+    return np.concatenate(out) if out else np.zeros(1)
+
+
+def _global_refine(axis, corr, scale):
+    """Least squares over axis direction (2 dof) + axis point (2 dof), exact motor angles."""
+    try:
+        from scipy.optimize import least_squares
+    except ImportError:
+        return axis
+    u0, p0, s = axis["u"], axis["p"], axis["sign"]
+    a = np.cross(u0, [1.0, 0, 0]) if abs(u0[0]) < 0.9 else np.cross(u0, [0, 1.0, 0])
+    e1 = a / np.linalg.norm(a)
+    e2 = np.cross(u0, e1)
+
+    def unpack(x):
+        u = u0 + x[0] * e1 + x[1] * e2
+        u /= np.linalg.norm(u)
+        return u, p0 + x[2] * e1 + x[3] * e2
+
+    def fun(x):
+        u, p = unpack(x)
+        return _residuals({"u": u, "p": p, "sign": s}, corr)
+
+    r = least_squares(fun, np.zeros(4), loss="soft_l1", f_scale=scale / 2)
+    u, p = unpack(r.x)
+    p = p - (p @ u) * u
+    return {"u": u, "p": p, "sign": s}
+
+
+def poses_from_axis(views, axis):
+    """pose_i maps view-i coordinates into the model frame (= frame of the first view)."""
+    u, p, s = np.asarray(axis["u"]), np.asarray(axis["p"]), float(axis["sign"])
+    a0 = views[0]["angle"]
+    return [rotation_about_axis(u, p, -s * (v["angle"] - a0)) for v in views]

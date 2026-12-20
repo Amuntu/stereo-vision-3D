@@ -1,0 +1,8 @@
+numpy>=1.24
+opencv-contrib-python>=4.8     # SIFT (features for the automatic axis) + extras
+open3d>=0.18                   # meshes, point clouds, viewer
+scipy>=1.10                    # least-squares axis fit, optimisation
+scikit-image>=0.21             # marching cubes (surface from the voxel hull)
+pyserial>=3.5                  # Arduino turntable
+PyYAML>=6.0                    # config.yaml
+coppeliasim-zmqremoteapi-client>=2.0   # digital twin only (CoppeliaSim ZeroMQ remote API)
